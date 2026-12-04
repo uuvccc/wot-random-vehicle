@@ -27,5 +27,9 @@
         <!-- 等级: 1 ~ 10, 多选用逗号分隔, 留空=全部
              例: <tiers>8,9,10</tiers> -->
         <tiers></tiers>
+
+        <!-- 黑名单: 不参与随机的车辆 intCD, 逗号分隔, 留空=不排除任何车
+             一般由安装器界面勾选维护 -->
+        <blacklist></blacklist>
     </filters>
 </root>

@@ -34,7 +34,7 @@ META_XML = (
     '<root>\n'
     '  <id>mod_random_vehicle</id>\n'
     '  <name>Random Vehicle</name>\n'
-    '  <version>1.0.7</version>\n'
+    '  <version>1.0.8</version>\n'
     '  <description>Press F11 to select a random vehicle</description>\n'
     '</root>\n'
 )

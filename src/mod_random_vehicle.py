@@ -5,6 +5,7 @@ mod_random_vehicle.py —— 车库随机选车 GUI MOD (WOT CN 2.3.x)
 * 按 F11 随机选中自己的一辆战车(可改键)
 * 筛选配置写在 res/gui/mods/randomVehicle.xml 的 <filters> 节点
   (金币车 / 坦克类型 / 国家 / 等级, 逗号分隔多选, 留空=全部)
+* <filters>/<blacklist> 里列出的车辆 intCD 不参与随机(由安装器界面勾选维护)
 * 配置文件运行时实时读取(mtime 变化约 1 秒内生效), 无需重启游戏
 * 车库车辆清单导出到 <游戏根>/mod_random_vehicle.vehicles.json, 供安装器界面展示
 * 纯客户端功能, 不读取服务器未下发信息, 不含任何作弊逻辑
@@ -58,7 +59,8 @@ VEHICLES_FILE = 'mod_random_vehicle.vehicles.json'  # 车库清单导出(供安�
 EXPORT_INTERVAL = 30.0  # 车库清单定时导出间隔(秒), 保证车辆变动后自动更新
 
 # 筛选状态: premiumMode 0=不限 1=只要金币 2=只要银币
-_FILTERS = {'premiumMode': 0, 'classes': set(), 'nations': set(), 'tiers': set()}
+_FILTERS = {'premiumMode': 0, 'classes': set(), 'nations': set(), 'tiers': set(),
+            'blacklist': set()}
 _CONFIG_PATH = [None]
 _CONFIG_MTIME = [-1.0]
 _LAST_RELOAD_CHECK = [0.0]
@@ -121,6 +123,7 @@ def _load_config():
             _read_set(f, 'classes')
             _read_set(f, 'nations', int)
             _read_set(f, 'tiers', int)
+            _read_set(f, 'blacklist', int)
         try:
             _CONFIG_MTIME[0] = os.path.getmtime(path)
         except OSError:
@@ -196,6 +199,8 @@ def _apply_filters(vehicles):
     f = _FILTERS
     for cd, veh in vehicles.iteritems():
         if not _is_usable_garage_vehicle(veh):
+            continue
+        if cd in f['blacklist']:
             continue
         if f['premiumMode'] == 1 and not getattr(veh, 'isPremium', False):
             continue
@@ -507,6 +512,7 @@ def _export_vehicle_list(owned):
                 'premium': bool(getattr(veh, 'isPremium', False)),
                 'nationID': getattr(veh, 'nationID', None),
                 'level': getattr(veh, 'level', None),
+                'blacklisted': int(cd) in _FILTERS['blacklist'],
             })
         rows.sort(key=lambda r: (-(r['level'] or 0), r['name']))
         data = {'count': len(rows),

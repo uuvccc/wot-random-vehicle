@@ -38,12 +38,13 @@ class MultiSelectCombo(ttk.Frame):
 
     _STYLE = 'MultiSelect.TButton'
 
-    def __init__(self, master, options, width=26, **kw):
+    def __init__(self, master, options, width=26, command=None, **kw):
         ttk.Frame.__init__(self, master, **kw)
         self._items = list(options)          # [(value, label)]
         self._vars = {}
         self._popup = None
         self._bind_id = None
+        self._command = command              # 勾选变化回调(可选)
         ttk.Style().configure(self._STYLE, anchor='w')
         self._btn = ttk.Button(self, command=self._toggle, width=width,
                                style=self._STYLE)
@@ -68,6 +69,8 @@ class MultiSelectCombo(ttk.Frame):
                   if self._vars[value].get()]
         self._btn.configure(
             text=(u'、'.join(labels) if labels else u'全部') + u'  ▼')
+        if self._command is not None:
+            self._command()
 
     def _toggle(self):
         self._close() if self._popup is not None else self._open()
@@ -147,6 +150,10 @@ CONFIG_TEMPLATE = u'''<?xml version="1.0" encoding="UTF-8"?>
         <!-- 等级: 1 ~ 10, 多选用逗号分隔, 留空=全部
              例: <tiers>8,9,10</tiers> -->
         <tiers>{tiers}</tiers>
+
+        <!-- 黑名单: 不参与随机的车辆 intCD, 逗号分隔, 留空=不排除任何车
+             一般由安装器界面勾选维护 -->
+        <blacklist>{blacklist}</blacklist>
     </filters>
 </root>
 '''
@@ -183,6 +190,9 @@ class InstallerGUI(object):
         self._veh_size = None    # 已加载清单的字节数
         self._veh_path = None    # 已加载清单的路径(MOD 可能写到多个位置)
         self._veh_missing = False
+        self._veh_rows = []      # 最近一次读取的车库车辆数据
+        self._blacklist = set()  # 不参与随机的车辆 intCD 集合
+        self._veh_updated = None
 
         settings = load_settings()
         saved_root = settings.get('game_root')
@@ -279,10 +289,15 @@ class InstallerGUI(object):
         row2.pack(fill='x')
         ttk.Label(row2, text='金币车:').pack(side='left')
         self.premium_var = tk.StringVar(value=PREMIUM_MODES[0])
-        ttk.Combobox(row2, textvariable=self.premium_var, values=PREMIUM_MODES,
-                     width=9, state='readonly').pack(side='left', padx=(2, 8))
+        premium_box = ttk.Combobox(row2, textvariable=self.premium_var,
+                                   values=PREMIUM_MODES, width=9,
+                                   state='readonly')
+        premium_box.pack(side='left', padx=(2, 8))
+        premium_box.bind('<<ComboboxSelected>>',
+                         lambda e: self._render_vehicle_rows())
         ttk.Label(row2, text='类型:').pack(side='left')
-        self.classes_combo = MultiSelectCombo(row2, CLASSES, width=22)
+        self.classes_combo = MultiSelectCombo(
+            row2, CLASSES, width=22, command=self._render_vehicle_rows)
         self.classes_combo.pack(side='left', padx=2)
 
         row3 = ttk.Frame(cfg)
@@ -290,14 +305,15 @@ class InstallerGUI(object):
         ttk.Label(row3, text='国家:').pack(side='left')
         self.nations_combo = MultiSelectCombo(
             row3, [('%d' % n, '%d %s' % (n, s)) for n, s in NATIONS],
-            width=32)
+            width=32, command=self._render_vehicle_rows)
         self.nations_combo.pack(side='left', padx=2)
 
         row4 = ttk.Frame(cfg)
         row4.pack(fill='x')
         ttk.Label(row4, text='等级:').pack(side='left')
         self.tiers_combo = MultiSelectCombo(
-            row4, [('%d' % t, '%d 级' % t) for t in range(1, 11)], width=32)
+            row4, [('%d' % t, '%d 级' % t) for t in range(1, 11)], width=32,
+            command=self._render_vehicle_rows)
         self.tiers_combo.pack(side='left', padx=2)
 
     # ---------- 辅助 ----------
@@ -356,7 +372,8 @@ class InstallerGUI(object):
                 '默认位置: %s' % DEFAULT_GAME_ROOT)
 
     def _build_vehicle_widgets(self, main, pad):
-        box = ttk.LabelFrame(main, padding=4, text='车库车辆 (自动热加载)')
+        box = ttk.LabelFrame(main, padding=4,
+                             text='车库车辆 (勾选/取消黑名单, 双击行也可切换)')
         box.pack(fill='both', expand=True, **pad)
 
         bar = ttk.Frame(box)
@@ -365,17 +382,41 @@ class InstallerGUI(object):
         ttk.Label(bar, textvariable=self.veh_count_var).pack(side='left')
         ttk.Button(bar, text='刷新列表',
                    command=self._refresh_vehicles).pack(side='right')
+        self.only_pool_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(bar, text='只看参与随机的车',
+                        variable=self.only_pool_var,
+                        command=self._render_vehicle_rows).pack(side='right',
+                                                                padx=(0, 8))
+
+        actions = ttk.Frame(box)
+        actions.pack(fill='x', pady=(0, 2))
+        ttk.Button(actions, text='加入黑名单(不参与随机)',
+                   command=lambda: self._change_blacklist(True)).pack(
+                       side='left')
+        ttk.Button(actions, text='移出黑名单',
+                   command=lambda: self._change_blacklist(False)).pack(
+                       side='left', padx=6)
+        ttk.Button(actions, text='清空黑名单',
+                   command=self._clear_blacklist).pack(side='left')
+        ttk.Label(actions, text='黑名单中的车不参与 F11 随机',
+                  foreground='#666').pack(side='right')
 
         wrap = ttk.Frame(box)
         wrap.pack(fill='both', expand=True)
-        cols = ('name', 'class', 'pay', 'nation', 'tier')
+        cols = ('name', 'status', 'class', 'pay', 'nation', 'tier')
         self.veh_tree = ttk.Treeview(wrap, columns=cols, show='headings',
-                                     height=5)
-        for col, title, width in (('name', '车辆', 240), ('class', '类型', 110),
-                                  ('pay', '金币/银币', 90), ('nation', '国家', 80),
-                                  ('tier', '等级', 60)):
+                                     height=5, selectmode='extended')
+        for col, title, width in (('name', '车辆', 220),
+                                  ('status', '随机池', 90),
+                                  ('class', '类型', 100),
+                                  ('pay', '金币/银币', 80),
+                                  ('nation', '国家', 70),
+                                  ('tier', '等级', 50)):
             self.veh_tree.heading(col, text=title)
             self.veh_tree.column(col, width=width, anchor='w')
+        self.veh_tree.tag_configure('blacklist', foreground='#b00020')
+        self.veh_tree.tag_configure('filtered', foreground='#888')
+        self.veh_tree.bind('<Double-1>', self._on_veh_double_click)
         scroll = ttk.Scrollbar(wrap, orient='vertical',
                                command=self.veh_tree.yview)
         self.veh_tree.configure(yscrollcommand=scroll.set)
@@ -402,6 +443,7 @@ class InstallerGUI(object):
             self.veh_tree.delete(*self.veh_tree.get_children())
             self._veh_mtime = self._veh_size = self._veh_path = None
             self._veh_missing = True
+            self._veh_rows = []
             self.veh_count_var.set('请先设置有效的游戏目录')
             return
         paths = self._vehicles_candidates(game_root)
@@ -410,6 +452,7 @@ class InstallerGUI(object):
                 self.veh_tree.delete(*self.veh_tree.get_children())
                 self._veh_missing = True
             self._veh_mtime = self._veh_size = self._veh_path = None
+            self._veh_rows = []
             self.veh_count_var.set(
                 '未找到车辆数据: 启动游戏进入车库约 10 秒后自动生成')
             return
@@ -431,23 +474,123 @@ class InstallerGUI(object):
             self.veh_count_var.set('读取失败: %r' % (exc,))
             return
         rows = data.get('vehicles') or []
+        self._veh_rows = rows
+        self._veh_mtime = mtime
+        self._veh_size = size
+        self._veh_path = path
+        self._veh_updated = data.get('updated')
+        self._render_vehicle_rows()
+
+    @staticmethod
+    def _csv_values(csv):
+        return set(x.strip() for x in (csv or '').split(',') if x.strip())
+
+    def _is_pool_vehicle(self, row):
+        """按界面当前筛选条件 + 黑名单判断是否参与 F11 随机。"""
+        cd = row.get('intCD')
+        if cd in self._blacklist:
+            return False
+        try:
+            premium = PREMIUM_MODES.index(self.premium_var.get())
+        except ValueError:
+            premium = 0
+        if premium == 1 and not row.get('premium'):
+            return False
+        if premium == 2 and row.get('premium'):
+            return False
+        classes = self._csv_values(self.classes_combo.get())
+        if classes and (row.get('class') or '?') not in classes:
+            return False
+        nations = self._csv_values(self.nations_combo.get())
+        if nations and str(row.get('nationID')) not in nations:
+            return False
+        tiers = self._csv_values(self.tiers_combo.get())
+        if tiers and str(row.get('level')) not in tiers:
+            return False
+        return True
+
+    def _pool_count(self):
+        return sum(1 for r in self._veh_rows if self._is_pool_vehicle(r))
+
+    def _render_vehicle_rows(self):
+        """按当前筛选/黑名单重绘车辆列表; 未加载数据时安全跳过。"""
+        tree = getattr(self, 'veh_tree', None)
+        if tree is None:
+            return
         cls_map = dict(CLASSES)
         nat_map = dict(NATIONS)
-        self.veh_tree.delete(*self.veh_tree.get_children())
-        for r in rows:
+        only_pool = bool(getattr(self, 'only_pool_var', None)
+                         and self.only_pool_var.get())
+        tree.delete(*tree.get_children())
+        for r in self._veh_rows:
+            cd = r.get('intCD')
+            in_pool = self._is_pool_vehicle(r)
+            if cd in self._blacklist:
+                status, tag = '✗ 黑名单', 'blacklist'
+            elif not in_pool:
+                status, tag = '✗ 筛选排除', 'filtered'
+            else:
+                status, tag = '✓ 参与', ''
+            if only_pool and not in_pool:
+                continue
             level = r.get('level')
-            self.veh_tree.insert('', 'end', values=(
+            tree.insert('', 'end', iid=str(cd), values=(
                 r.get('name') or '?',
+                status,
                 cls_map.get(r.get('class'), r.get('class') or '?'),
                 '金币' if r.get('premium') else '银币',
                 nat_map.get(r.get('nationID'), r.get('nationID')),
                 level if level is not None else '?',
-            ))
-        self._veh_mtime = mtime
-        self._veh_size = size
-        self._veh_path = path
-        self.veh_count_var.set('共 %d 辆 (数据时间: %s)' %
-                               (len(rows), data.get('updated') or '未知'))
+            ), tags=(tag,) if tag else ())
+        if getattr(self, 'veh_count_var', None) is not None and self._veh_rows:
+            self.veh_count_var.set(
+                '共 %d 辆, 参与随机 %d 辆 (数据时间: %s)' %
+                (len(self._veh_rows), self._pool_count(),
+                 getattr(self, '_veh_updated', None) or '未知'))
+
+    def _selected_cds(self):
+        cds = []
+        for iid in self.veh_tree.selection():
+            try:
+                cds.append(int(iid))
+            except (TypeError, ValueError):
+                continue
+        return cds
+
+    def _on_veh_double_click(self, _event=None):
+        cds = self._selected_cds()
+        if not cds:
+            return
+        # 双击切换: 已在黑名单的移出, 否则加入
+        self._change_blacklist(not all(cd in self._blacklist for cd in cds))
+
+    def _change_blacklist(self, add):
+        cds = self._selected_cds()
+        if not cds:
+            messagebox.showinfo('未选择车辆', '请先在列表中选择要操作的车辆。')
+            return
+        new = (self._blacklist | set(cds)) if add else \
+            (self._blacklist - set(cds))
+        if new == self._blacklist:
+            return
+        self._blacklist = new
+        self._render_vehicle_rows()
+        if self._save_config():
+            self.log('黑名单已更新: %d 辆车不参与随机(游戏内约 1 秒生效)。'
+                     % len(self._blacklist))
+        else:
+            self.log('[警告] 黑名单未能保存, 请检查上方配置项。')
+
+    def _clear_blacklist(self):
+        if not self._blacklist:
+            return
+        if not messagebox.askokcancel('清空黑名单',
+                                      '确定清空黑名单? 所有车都会重新参与随机。'):
+            return
+        self._blacklist = set()
+        self._render_vehicle_rows()
+        if self._save_config():
+            self.log('黑名单已清空, 所有筛选通过的车辆重新参与随机。')
 
     def _poll_vehicles(self):
         """定时热加载: MOD 在游戏内更新清单文件后, 列表自动刷新。"""
@@ -488,6 +631,15 @@ class InstallerGUI(object):
         self.classes_combo.set((f.findtext('classes') or '').strip())
         self.nations_combo.set((f.findtext('nations') or '').strip())
         self.tiers_combo.set((f.findtext('tiers') or '').strip())
+        self._blacklist = set()
+        for x in (f.findtext('blacklist') or '').split(','):
+            x = x.strip()
+            if x:
+                try:
+                    self._blacklist.add(int(x))
+                except ValueError:
+                    continue
+        self._render_vehicle_rows()
 
     def _save_config(self):
         """把界面值写回 randomVehicle.xml; 返回是否成功。"""
@@ -510,6 +662,7 @@ class InstallerGUI(object):
         classes = self._norm_csv(self.classes_combo.get())
         nations = self._norm_csv(self.nations_combo.get())
         tiers = self._norm_csv(self.tiers_combo.get())
+        blacklist = ','.join('%d' % cd for cd in sorted(self._blacklist))
         valid_cls = set(tag for tag, _ in CLASSES)
         if classes and any(c not in valid_cls for c in classes.split(',')):
             messagebox.showerror('格式无效', '坦克类型必须是: ' +
@@ -525,7 +678,8 @@ class InstallerGUI(object):
                 return False
         text = CONFIG_TEMPLATE.format(
             key=key, interval='%g' % interval, premium=premium,
-            classes=classes, nations=nations, tiers=tiers)
+            classes=classes, nations=nations, tiers=tiers,
+            blacklist=blacklist)
         try:
             with open(CONFIG, 'w', encoding='utf-8') as fp:
                 fp.write(text)
