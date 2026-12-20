@@ -44,7 +44,19 @@ wot-random-vehicle/
 ```bash
 python build_wotmod.py --deploy                          # build and deploy automatically
 python install_wotmod.py --game-root "C:/Games/World_of_Tanks_CN"   # install prebuilt package only
+python install_wotmod.py --autostart                     # start on boot, auto-redeploy after updates
+python install_wotmod.py --no-autostart                  # turn auto-sync off
 ```
+
+## Surviving Client Updates
+
+Every client patch switches the loader to a new `mods/<version>/` directory (`paths.xml` is rewritten), so a MOD that is only installed in the old directory silently stops loading — F11 does nothing and `game.log` reports `mods not found`.
+
+`install_wotmod.py --watch` (or the **"客户端更新后自动重装(开机常驻)"** checkbox in `install_gui.py`) keeps a tiny background process alive: it polls `paths.xml` every 3 seconds and, as soon as the version changes, copies the current `dist/mod_random_vehicle.wotmod` into `mods/<new version>/` and seeds `res_mods/<new version>/gui/mods/randomVehicle.xml` from the newest existing config (so filters/blacklist survive).
+
+- Changes are logged to `<game root>/mod_random_vehicle.sync.log`
+- Autostart entry: `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\random_vehicle_autosync.vbs`
+- Rebuilding (`build_wotmod.py --deploy`) is also picked up automatically, since a changed artifact size triggers a re-copy
 
 ## Deployment Locations (Summary)
 
@@ -63,7 +75,7 @@ A `mod_random_vehicle.debug` file (step-by-step log) is generated in the game ro
 
 This is a MOD mechanism specific to the CN client **2.3.x** (2026), and it differs greatly from classic WOT (1.x):
 
-1. **The client version directory changes**: whichever version number `paths.xml` points to determines where the MOD goes in `mods/<version>/`. After a client update you must redeploy (`build_wotmod.py --deploy` detects the version number automatically). Symptom: the MOD is clearly present in `mods/2.3.1.0/` but does not load, because the client is already on 2.3.1.1.
+1. **The client version directory changes**: whichever version number `paths.xml` points to determines where the MOD goes in `mods/<version>/`. After a client update you must redeploy (`build_wotmod.py --deploy` detects the version number automatically) — or just keep `install_wotmod.py --watch` running (see above) so it redeploys within seconds on its own. Symptom of a missed redeploy: the MOD is clearly present in `mods/2.3.1.0/` but does not load, because the client is already on 2.3.1.1.
 
 2. **Loose `.py` files are no longer loaded**: `res_mods/<version>/scripts/client/mods/*.py` is **not executed** in this client (the legacy mechanism has been removed; `scripts/client/mods/` has zero references in the script package). Only wotmod packages work.
 

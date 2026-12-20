@@ -22,6 +22,8 @@ python build_wotmod.py --deploy [--version X.Y.Z.W] [--game-root PATH]
 ```
 
 - 编译 `.pyc` 需要 Python 2.7（默认 `C:\Python27\python.exe`）
+- 客户端小版本更新会换 `mods/<版本>/` 目录，MOD 会静默失效（`game.log` 里是 `mods not found`）；`install_wotmod.py --watch` 常驻可自动跟随版本补装，安装器里对应勾选项「客户端更新后自动重装(开机常驻)」
+- `detect_version()` 读不到 `paths.xml` 时返回 `None`，**不要改回硬编码版本号**，否则会静默装进不存在的目录
 - `--deploy` 会把 wotmod 复制到 `<游戏根>/mods/<版本>/`，配置到 `res_mods/<版本>/gui/mods/`
 - 版本号不传时自动从游戏 `paths.xml` 探测
 

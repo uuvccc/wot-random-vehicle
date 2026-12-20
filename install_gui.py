@@ -20,11 +20,11 @@ import tkinter as tk
 import xml.etree.ElementTree as ET
 from tkinter import filedialog, messagebox, ttk
 
-from build_wotmod import CONFIG, WOTMOD, deploy, detect_version
-from install_wotmod import DEFAULT_GAME_ROOT, find_game_root
-
-SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                             'install_gui_settings.json')
+from build_wotmod import (CONFIG, SETTINGS_FILE, WOTMOD, deploy,
+                          detect_version)
+from install_wotmod import (DEFAULT_GAME_ROOT, autostart_enabled,
+                            disable_autostart, enable_autostart,
+                            find_game_root)
 
 # MOD 运行时导出的车库清单文件名(位于游戏根目录)
 VEHICLES_FILE = 'mod_random_vehicle.vehicles.json'
@@ -258,6 +258,11 @@ class InstallerGUI(object):
         row3.pack(fill='x', **pad)
         ttk.Button(row3, text='保存配置', command=self._on_save_config).pack(
             side='left')
+        self.autosync_var = tk.BooleanVar(value=autostart_enabled())
+        ttk.Checkbutton(row3, text='客户端更新后自动重装(开机常驻)',
+                        variable=self.autosync_var,
+                        command=self._on_toggle_autosync).pack(
+                            side='left', padx=(12, 0))
         self.install_btn = ttk.Button(row3, text='安装',
                                       command=self._start_install)
         self.install_btn.pack(side='right')
@@ -712,6 +717,19 @@ class InstallerGUI(object):
                 '已保存',
                 '配置已保存。\n若游戏正在运行, 约 1 秒内自动生效, 无需重启。')
 
+    def _on_toggle_autosync(self):
+        try:
+            if self.autosync_var.get():
+                path = enable_autostart()
+                self.log('已开启开机自动同步: %s' % path)
+                self.log('客户端更新换了版本目录后, 几秒内自动补装 MOD。')
+            else:
+                disable_autostart()
+                self.log('已关闭开机自动同步。')
+        except Exception as exc:  # noqa: BLE001
+            self.autosync_var.set(autostart_enabled())
+            messagebox.showerror('设置失败', '%r' % (exc, ))
+
     # ---------- 安装 ----------
 
     def _start_install(self):
@@ -727,12 +745,19 @@ class InstallerGUI(object):
                 '找不到 %s\n\n请先运行 build_wotmod.py --deploy '
                 '或 build_and_deploy.bat 生成。' % WOTMOD)
             return
+        # paths.xml 是客户端真实加载依据: 探测得到就以它为准, 避免客户端更新后
+        # 输入框还留着旧版本号, 把 MOD 装进已经不用的目录
+        detected = detect_version(game_root)
         version = self.version_var.get().strip()
+        if detected and version != detected:
+            if version:
+                self.log('[提示] 版本号按 paths.xml 更正: %s -> %s'
+                         % (version, detected))
+            version = detected
+            self.version_var.set(version)
         if not version:
-            version = detect_version(game_root)
-            if not version:
-                messagebox.showerror('版本未知', '无法探测客户端版本, 请手动填写。')
-                return
+            messagebox.showerror('版本未知', '无法探测客户端版本, 请手动填写。')
+            return
 
         save_settings({'game_root': game_root})
         if not self._save_config():
